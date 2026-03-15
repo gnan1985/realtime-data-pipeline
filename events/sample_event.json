@@ -1,0 +1,12 @@
+{
+  "Records": [
+    {
+      "eventID": "shardId-000000000000:123456789",
+      "kinesis": {
+        "partitionKey": "user-1234",
+        "sequenceNumber": "49545115243490985018280067714973144582180062593244200961",
+        "data": "eyJwb3N0X2lkIjogIjEyMyIsICJ1c2VyX2lkIjogInVzZXItMTIzNCIsICJzb3VyY2UiOiAid2ViIiwgInRleHQiOiAiR3JlYXQgcmVsZWFzZSEgQW1hemluZyB3b3JrISIsICJ0aW1lc3RhbXAiOiAiMjAyNi0wMy0xNVQxMjozNDo1NloifQ=="
+      }
+    }
+  ]
+}

@@ -1,0 +1,88 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Real-time social feed pipeline (Kinesis -> Lambda -> DynamoDB)
+Parameters:
+  ProjectName:
+    Type: String
+    Default: realtime-feed
+    Description: Prefix for named resources
+Resources:
+  FeedStream:
+    Type: AWS::Kinesis::Stream
+    Properties:
+      Name:
+        Fn::Sub: ${ProjectName}-stream
+      ShardCount: 1
+      StreamModeDetails:
+        StreamMode: PROVISIONED
+  ProcessedFeedTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName:
+        Fn::Sub: ${ProjectName}-processed
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+      - AttributeName: post_id
+        AttributeType: S
+      KeySchema:
+      - AttributeName: post_id
+        KeyType: HASH
+  StreamProcessorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName:
+        Fn::Sub: ${ProjectName}-stream-processor
+      CodeUri: s3://cdk-hnb659fds-assets-173303504638-us-east-2/8539e4691f9e426ea55c8812fa8a7789
+      Handler: app.lambda_handler
+      Runtime: python3.12
+      Timeout: 30
+      MemorySize: 256
+      Environment:
+        Variables:
+          TABLE_NAME:
+            Ref: ProcessedFeedTable
+      Policies:
+      - DynamoDBCrudPolicy:
+          TableName:
+            Ref: ProcessedFeedTable
+      - KinesisStreamReadPolicy:
+          StreamName:
+            Fn::Select:
+            - 1
+            - Fn::Split:
+              - /
+              - Fn::GetAtt:
+                - FeedStream
+                - Arn
+      Events:
+        FeedStreamEvent:
+          Type: Kinesis
+          Properties:
+            Stream:
+              Fn::GetAtt:
+              - FeedStream
+              - Arn
+            BatchSize: 100
+            StartingPosition: LATEST
+            MaximumRetryAttempts: 2
+            BisectBatchOnFunctionError: true
+            MaximumBatchingWindowInSeconds: 3
+Outputs:
+  KinesisStreamName:
+    Description: Name of the Kinesis stream receiving feed events
+    Value:
+      Ref: FeedStream
+  KinesisStreamArn:
+    Description: ARN of the Kinesis stream
+    Value:
+      Fn::GetAtt:
+      - FeedStream
+      - Arn
+  DynamoDBTableName:
+    Description: Name of the DynamoDB table storing processed events
+    Value:
+      Ref: ProcessedFeedTable
+  LambdaFunctionName:
+    Description: Name of the stream processor Lambda function
+    Value:
+      Ref: StreamProcessorFunction
