@@ -5,11 +5,11 @@ This project implements a tier-one event-driven architecture:
 - Producer script simulates a social media feed and pushes JSON events to Kinesis.
 - Amazon Kinesis Data Streams ingests high-velocity events.
 - AWS Lambda consumes Kinesis records in near real time, performs lightweight sentiment analysis, and normalizes payloads.
-- Amazon DynamoDB stores processed records for low-latency querying by applications or dashboards.
+- Amazon Redshift Serverless stores processed records for analytical querying and dashboards.
 
 ## Architecture
 
-`Producer -> Kinesis Data Stream -> Lambda Stream Processor -> DynamoDB`
+`Producer -> Kinesis Data Stream -> Lambda Stream Processor -> Redshift Serverless`
 
 ## Project Structure
 
@@ -27,7 +27,7 @@ This project implements a tier-one event-driven architecture:
 
 ## Prerequisites
 
-- AWS account with permissions for Kinesis, Lambda, DynamoDB, IAM, and CloudFormation.
+- AWS account with permissions for Kinesis, Lambda, Redshift Serverless, IAM, and CloudFormation.
 - AWS CLI configured (`aws configure`).
 - An S3 bucket for CloudFormation packaging artifacts.
 - Python 3.11+ for local producer execution.
@@ -53,7 +53,7 @@ aws cloudformation deploy \
   --template-file packaged.yaml \
   --stack-name "$STACK_NAME" \
   --capabilities CAPABILITY_IAM \
-  --parameter-overrides ProjectName=realtime-feed \
+  --parameter-overrides ProjectName=realtime-feed RedshiftAdminPassword=<your-password> \
   --region "$REGION"
 ```
 
@@ -96,17 +96,24 @@ python producer/producer.py \
   --delay 0.1
 ```
 
-## Verify Data in DynamoDB
+## Query Data in Redshift
 
-Fetch sample records:
+Submit a query via the Redshift Data API:
 
 ```bash
-aws dynamodb scan \
-  --table-name <DynamoDBTableName-from-stack-output> \
-  --max-items 10
+STATEMENT_ID=$(aws redshift-data execute-statement \
+  --workgroup-name <RedshiftWorkgroupName-from-stack-output> \
+  --database feeddb \
+  --sql "SELECT * FROM processed_feed ORDER BY ingested_at DESC LIMIT 10" \
+  --region "$REGION" \
+  --query Id --output text)
+
+aws redshift-data get-statement-result \
+  --id "$STATEMENT_ID" \
+  --region "$REGION"
 ```
 
-Expected item fields:
+Expected columns:
 
 - `post_id`
 - `user_id`

@@ -1,12 +1,19 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: Real-time social feed pipeline (Kinesis -> Lambda -> DynamoDB)
+Description: Real-time social feed pipeline (Kinesis -> Lambda -> Redshift Serverless)
 
 Parameters:
   ProjectName:
     Type: String
     Default: realtime-feed
     Description: Prefix for named resources
+  RedshiftAdminPassword:
+    Type: String
+    NoEcho: true
+    MinLength: 8
+    Description: >
+      Admin password for the Redshift Serverless namespace.
+      Must be 8+ characters and include uppercase, lowercase, and a digit.
 
 Resources:
   FeedStream:
@@ -17,17 +24,22 @@ Resources:
       StreamModeDetails:
         StreamMode: PROVISIONED
 
-  ProcessedFeedTable:
-    Type: AWS::DynamoDB::Table
+  FeedNamespace:
+    Type: AWS::RedshiftServerless::Namespace
     Properties:
-      TableName: !Sub "${ProjectName}-processed"
-      BillingMode: PAY_PER_REQUEST
-      AttributeDefinitions:
-        - AttributeName: post_id
-          AttributeType: S
-      KeySchema:
-        - AttributeName: post_id
-          KeyType: HASH
+      NamespaceName: !Sub "${ProjectName}-ns"
+      DbName: feeddb
+      AdminUsername: feedadmin
+      AdminUserPassword: !Ref RedshiftAdminPassword
+
+  FeedWorkgroup:
+    Type: AWS::RedshiftServerless::Workgroup
+    DependsOn: FeedNamespace
+    Properties:
+      WorkgroupName: !Sub "${ProjectName}-wg"
+      NamespaceName: !Sub "${ProjectName}-ns"
+      BaseCapacity: 8
+      PubliclyAccessible: false
 
   StreamProcessorFunction:
     Type: AWS::Serverless::Function
@@ -40,12 +52,20 @@ Resources:
       MemorySize: 256
       Environment:
         Variables:
-          TABLE_NAME: !Ref ProcessedFeedTable
+          REDSHIFT_WORKGROUP_NAME: !Sub "${ProjectName}-wg"
+          REDSHIFT_DATABASE: feeddb
+          REDSHIFT_TABLE: processed_feed
       Policies:
-        - DynamoDBCrudPolicy:
-            TableName: !Ref ProcessedFeedTable
         - KinesisStreamReadPolicy:
             StreamName: !Select [1, !Split ["/", !GetAtt FeedStream.Arn]]
+        - Version: "2012-10-17"
+          Statement:
+            - Effect: Allow
+              Action:
+                - redshift-data:ExecuteStatement
+                - redshift-data:DescribeStatement
+                - redshift-serverless:GetCredentials
+              Resource: "*"
       Events:
         FeedStreamEvent:
           Type: Kinesis
@@ -64,9 +84,12 @@ Outputs:
   KinesisStreamArn:
     Description: ARN of the Kinesis stream
     Value: !GetAtt FeedStream.Arn
-  DynamoDBTableName:
-    Description: Name of the DynamoDB table storing processed events
-    Value: !Ref ProcessedFeedTable
+  RedshiftWorkgroupName:
+    Description: Name of the Redshift Serverless workgroup
+    Value: !Sub "${ProjectName}-wg"
+  RedshiftDatabase:
+    Description: Database name in Redshift Serverless
+    Value: feeddb
   LambdaFunctionName:
     Description: Name of the stream processor Lambda function
     Value: !Ref StreamProcessorFunction

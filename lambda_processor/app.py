@@ -3,14 +3,17 @@ import datetime as dt
 import json
 import os
 import re
+import time
 import uuid
 from typing import Any
 
 import boto3
 
-TABLE_NAME = os.environ["TABLE_NAME"]
-dynamodb = boto3.resource("dynamodb")
-table = dynamodb.Table(TABLE_NAME)
+WORKGROUP_NAME = os.environ["REDSHIFT_WORKGROUP_NAME"]
+DATABASE = os.environ["REDSHIFT_DATABASE"]
+TABLE_NAME = os.environ["REDSHIFT_TABLE"]
+
+redshift_data = boto3.client("redshift-data")
 
 POSITIVE_TERMS = {
     "awesome",
@@ -82,22 +85,88 @@ def _normalize_event(event: dict[str, Any], source_record: dict[str, Any]) -> di
     }
 
 
+def _sql_str(value: str) -> str:
+    """Escape a string value for safe inclusion in a SQL literal."""
+    return str(value).replace("'", "''")
+
+
+def _wait_for_statement(statement_id: str, timeout: int = 25) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        resp = redshift_data.describe_statement(Id=statement_id)
+        status = resp["Status"]
+        if status == "FINISHED":
+            return
+        if status in ("FAILED", "ABORTED"):
+            raise RuntimeError(f"Redshift statement {statement_id} {status}: {resp.get('Error')}")
+        time.sleep(0.5)
+    raise TimeoutError(f"Redshift statement {statement_id} did not finish in {timeout}s")
+
+
+def _ensure_table() -> None:
+    sql = f"""
+    CREATE TABLE IF NOT EXISTS {TABLE_NAME} (
+        post_id                 VARCHAR(36)  NOT NULL,
+        user_id                 VARCHAR(64),
+        source                  VARCHAR(32),
+        text                    VARCHAR(1024),
+        sentiment               VARCHAR(16),
+        sentiment_score         INT,
+        event_timestamp         VARCHAR(64),
+        ingested_at             VARCHAR(64),
+        kinesis_partition_key   VARCHAR(256),
+        kinesis_sequence_number VARCHAR(256)
+    )
+    """
+    resp = redshift_data.execute_statement(
+        WorkgroupName=WORKGROUP_NAME,
+        Database=DATABASE,
+        Sql=sql,
+    )
+    _wait_for_statement(resp["Id"])
+
+
+# Create the destination table once per cold start (idempotent)
+_ensure_table()
+
+
 def lambda_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     failures: list[dict[str, str]] = []
-    processed = 0
+    items: list[dict[str, Any]] = []
 
     for record in event.get("Records", []):
         try:
             decoded = _decode_record(record)
-            item = _normalize_event(decoded, record)
-            table.put_item(Item=item)
-            processed += 1
+            items.append(_normalize_event(decoded, record))
         except Exception:
             # Partial batch response tells Lambda exactly which records should be retried.
             failures.append({"itemIdentifier": record.get("eventID", "unknown")})
 
+    if items:
+        rows = ", ".join(
+            f"('{_sql_str(i['post_id'])}', '{_sql_str(i['user_id'])}', "
+            f"'{_sql_str(i['source'])}', '{_sql_str(i['text'])}', "
+            f"'{_sql_str(i['sentiment'])}', {int(i['sentiment_score'])}, "
+            f"'{_sql_str(i['event_timestamp'])}', '{_sql_str(i['ingested_at'])}', "
+            f"'{_sql_str(i['kinesis_partition_key'])}', "
+            f"'{_sql_str(i['kinesis_sequence_number'])}')"
+            for i in items
+        )
+        sql = (
+            f"INSERT INTO {TABLE_NAME} "
+            "(post_id, user_id, source, text, sentiment, sentiment_score, "
+            "event_timestamp, ingested_at, kinesis_partition_key, kinesis_sequence_number) "
+            f"VALUES {rows}"
+        )
+        resp = redshift_data.execute_statement(
+            WorkgroupName=WORKGROUP_NAME,
+            Database=DATABASE,
+            Sql=sql,
+        )
+        _wait_for_statement(resp["Id"])
+
     return {
         "statusCode": 200,
-        "processed": processed,
+        "processed": len(items),
         "batchItemFailures": failures,
     }

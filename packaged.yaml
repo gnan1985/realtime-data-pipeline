@@ -1,11 +1,17 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: Real-time social feed pipeline (Kinesis -> Lambda -> DynamoDB)
+Description: Real-time social feed pipeline (Kinesis -> Lambda -> Redshift Serverless)
 Parameters:
   ProjectName:
     Type: String
     Default: realtime-feed
     Description: Prefix for named resources
+  RedshiftAdminPassword:
+    Type: String
+    NoEcho: true
+    MinLength: 8
+    Description: "Admin password for the Redshift Serverless namespace. Must be 8+\
+      \ characters and include uppercase, lowercase, and a digit.\n"
 Resources:
   FeedStream:
     Type: AWS::Kinesis::Stream
@@ -15,36 +21,42 @@ Resources:
       ShardCount: 1
       StreamModeDetails:
         StreamMode: PROVISIONED
-  ProcessedFeedTable:
-    Type: AWS::DynamoDB::Table
+  FeedNamespace:
+    Type: AWS::RedshiftServerless::Namespace
     Properties:
-      TableName:
-        Fn::Sub: ${ProjectName}-processed
-      BillingMode: PAY_PER_REQUEST
-      AttributeDefinitions:
-      - AttributeName: post_id
-        AttributeType: S
-      KeySchema:
-      - AttributeName: post_id
-        KeyType: HASH
+      NamespaceName:
+        Fn::Sub: ${ProjectName}-ns
+      DbName: feeddb
+      AdminUsername: feedadmin
+      AdminUserPassword:
+        Ref: RedshiftAdminPassword
+  FeedWorkgroup:
+    Type: AWS::RedshiftServerless::Workgroup
+    DependsOn: FeedNamespace
+    Properties:
+      WorkgroupName:
+        Fn::Sub: ${ProjectName}-wg
+      NamespaceName:
+        Fn::Sub: ${ProjectName}-ns
+      BaseCapacity: 8
+      PubliclyAccessible: false
   StreamProcessorFunction:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName:
         Fn::Sub: ${ProjectName}-stream-processor
-      CodeUri: s3://cdk-hnb659fds-assets-173303504638-us-east-2/8539e4691f9e426ea55c8812fa8a7789
+      CodeUri: s3://cdk-hnb659fds-assets-173303504638-us-east-2/6692204ad47b4952f363e4c0c50eaba7
       Handler: app.lambda_handler
       Runtime: python3.12
       Timeout: 30
       MemorySize: 256
       Environment:
         Variables:
-          TABLE_NAME:
-            Ref: ProcessedFeedTable
+          REDSHIFT_WORKGROUP_NAME:
+            Fn::Sub: ${ProjectName}-wg
+          REDSHIFT_DATABASE: feeddb
+          REDSHIFT_TABLE: processed_feed
       Policies:
-      - DynamoDBCrudPolicy:
-          TableName:
-            Ref: ProcessedFeedTable
       - KinesisStreamReadPolicy:
           StreamName:
             Fn::Select:
@@ -54,6 +66,14 @@ Resources:
               - Fn::GetAtt:
                 - FeedStream
                 - Arn
+      - Version: '2012-10-17'
+        Statement:
+        - Effect: Allow
+          Action:
+          - redshift-data:ExecuteStatement
+          - redshift-data:DescribeStatement
+          - redshift-serverless:GetCredentials
+          Resource: '*'
       Events:
         FeedStreamEvent:
           Type: Kinesis
@@ -78,10 +98,13 @@ Outputs:
       Fn::GetAtt:
       - FeedStream
       - Arn
-  DynamoDBTableName:
-    Description: Name of the DynamoDB table storing processed events
+  RedshiftWorkgroupName:
+    Description: Name of the Redshift Serverless workgroup
     Value:
-      Ref: ProcessedFeedTable
+      Fn::Sub: ${ProjectName}-wg
+  RedshiftDatabase:
+    Description: Database name in Redshift Serverless
+    Value: feeddb
   LambdaFunctionName:
     Description: Name of the stream processor Lambda function
     Value:
